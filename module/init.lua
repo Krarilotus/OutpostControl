@@ -323,8 +323,10 @@ K.AOB_ADD_POINT = "8B 44 24 04 8B D0 69 C0 ? ? 00 00 69 D2 ? ? 00 00 56 8B 74 24
 -- The team table (lord-hunt's pattern): dword per player.
 K.AOB_TEAMS = "8B 0C 85 ? ? ? ? 8B 44 24 30 3B 0C 85 ? ? ? ?"
 K.TEAMS_OPERAND = 0x03
--- acquireShootTarget and its native range-table instruction.
-K.AOB_ACQUIRE = "83 EC 40 53 56 57 8B 7C 24 50 69 FF 90 04 00 00 8B F1 0F BF 84 37 AA 06 00 00"
+-- acquireShootTarget and its native range-table instruction. Found past its first six bytes,
+-- which Custom Projectiles rewrites.
+K.AOB_ACQUIRE = "8B 7C 24 50 69 FF 90 04 00 00 8B F1 0F BF 84 37 AA 06 00 00"
+K.ACQUIRE_START = -6
 K.ACQUIRE_RANGE = 0x131
 K.RANGE_READ = { 0x8B, 0x04, 0x85 }
 -- The native crossbow range check also reads from that table.
@@ -2621,6 +2623,7 @@ local function enable(self, config)
   end
   if O.siege or O.jobs then
     local found, acquire = pcall(core.AOBScan, K.AOB_ACQUIRE)
+    if found then acquire = acquire + K.ACQUIRE_START end
     local site = found and acquire + K.ACQUIRE_RANGE or nil
     local acquireProblem = not found and "acquireShootTarget not found"
     local rangeProblem
