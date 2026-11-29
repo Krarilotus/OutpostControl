@@ -1867,8 +1867,13 @@ local function matches(address, bytes)
   return true
 end
 
+-- Custom Projectiles names the table while it redirects this read (threat_priority).
 local function nativeRangeTable(site)
   if site and matches(site, K.RANGE_READ) then return rd32(site + #K.RANGE_READ) end
+  local projectiles = modules["custom-projectiles"]
+  if projectiles and type(projectiles.nativeRangeTable) == "function" then
+    return projectiles:nativeRangeTable()
+  end
 end
 
 local function resolveState()
