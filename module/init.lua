@@ -336,6 +336,8 @@ K.XBOW_RANGE_ENTRY = { 5, { 0x8B, 0x0D } }
 K.AOB_UPDATE_CALL = "0F BF 91 A2 06 00 00 8B 04 95 ? ? ? ? FF D0"
 K.UPDATE_TABLE = { 0x07, { 0x8B, 0x04, 0x95 } }
 K.UPDATE_CURRENT = { -0x19, { 0xA1 } }        -- mov eax,[current unit], before the patched part
+-- UpdateFireBallista itself: its update table entry is a slot other modules chain.
+K.AOB_FIRE_BALLISTA_UPDATE = "83 EC 74 53 55 56 8B 35 ? ? ? ? 69 F6 90 04 00 00 0F BF 9E ? ? ? ? 8B C3 69 C0 F4 39 00 00"
 K.BALLISTA_IDLE_DELAY = { 0xC3, { 0x8B, 0x86 } }  -- native idle countdown before target acquisition
 -- The game tick counter: mov ecx, [edi+0x998] / mov edx, [ticks] in updateUnits. The mask load
 -- before it is patched by other modules.
@@ -2752,7 +2754,7 @@ local function enable(self, config)
       O.riders = false
     elseif O.siege then
       ok, problem = pcall(function()
-        local update = rd32(G.updateTable + K.FIRE_BALLISTA * 4)
+        local update = scan(K.AOB_FIRE_BALLISTA_UPDATE, "fire ballista update")
         local delay = readOperand(update, K.BALLISTA_IDLE_DELAY, "fire ballista idle delay")
         same(delay, G.units + U.IDLE_DELAY, "fire ballista idle delay")
         G.ballistaIdleDelay = delay
