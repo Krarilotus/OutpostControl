@@ -578,6 +578,8 @@ jmp DECIDE
 -- Put in the unit update table for the siege engine types: every 16 ticks (staggered by unit)
 -- an outpost unit standing (state 0), walking (1 or 0x65 - siege engines use both) or creeping
 -- forward in the AI's siege steps (9) goes to lua, which may set it shooting. Then whatever update function the table held runs, by the unit's type.
+-- With HOLD_ON, an engine lua held (HOLDS: its tile and uid) stays native until it moves or the
+-- census is due again (CENSUS_DUE).
 templates.siegeCheck = [[
 mov eax,[CURRENT_UNIT]
 if BALLISTA <> 0
@@ -633,6 +635,18 @@ je check
 cmp edx,STATE_CREEPING
 jne go
 check:
+if HOLD_ON <> 0
+mov edx,[TICKS]
+sub edx,[CENSUS_DUE]
+jns unheld
+mov edx,[ecx+U_XY]
+cmp edx,[HOLDS+eax*8]
+jne unheld
+mov edx,[ecx+U_UID]
+cmp edx,[HOLDS+eax*8+4]
+je go
+unheld:
+end if
 mov [SIEGE_UNIT],eax
 pushad
 call PAD
