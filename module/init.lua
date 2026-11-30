@@ -351,9 +351,6 @@ K.STATE_SHOOT, K.STATE_LOAD, K.STATE_FIRE = 8, 2, 4
 K.SHOOTING = { [K.STATE_SHOOT] = true, [K.STATE_LOAD] = true, [K.STATE_FIRE] = true }
 K.SHOOT_BEFORE_STOP = 10          -- what the game's own idle code sets
 K.SIEGE_TRIES, K.SIEGE_REFRESH = 3, 160
--- The next census is built while the current one is used: SIEGE_CENSUS_STEP building slots or
--- wall tiles a tick, up to SIEGE_CENSUS_CATCHUP ticks' worth when engines look in more rarely.
-K.SIEGE_CENSUS_STEP, K.SIEGE_CENSUS_CATCHUP = 300, 4
 K.SIEGE_WALL_RADIUS, K.SIEGE_CELL = 48, 4
 K.SIEGE_BUCKET, K.SIEGE_RETRY_DISTANCE = 32, 12
 K.SIEGE_SHORTLIST = { 8, 6, 6 }
@@ -499,7 +496,6 @@ local G = {}             -- addresses
 local F = {}             -- the game's functions, exposed to lua
 local O = {}             -- options
 local siegeCache = {}
-local siegeNext = nil    -- the census being built while siegeCache is used
 local siegeRetries = {}
 local orders = {}        -- per troop id: what this module last told it
 local waveOf = {}         -- per troop id: UID and shared launch state
@@ -763,108 +759,27 @@ local function siegeBuilding(b, owner)
     and kind > 0 and kind <= K.OUTPOST_ARAB and rd32(G.damageable + kind * 4) ~= 0
 end
 
--- The wall tiles round a lord's camp that siege engines may aim at, a row at a time.
-local function wallArea(owner)
-  if not (F.playable and aliveLord(owner)) then return nil end
-  local cx, cy = rd32(player(owner) + P.CAMP), rd32(player(owner) + P.CAMP + 4)
-  local radius = K.SIEGE_WALL_RADIUS
-  return { owner = owner, cy = cy, minX = math.max(0, cx - radius),
-    maxX = math.min(K.MAP_SIZE - 1, cx + radius), y = math.max(0, cy - radius),
-    maxY = math.min(K.MAP_SIZE - 1, cy + radius), walls = {} }
-end
-
--- Adds one row of the area's walls and returns the tiles it looked at.
-local function wallRow(area)
-  local owner, y = area.owner, area.y
-  local row = rd32(G.rows + y * 12)
-  for x = area.minX + (y - area.cy) % 3, area.maxX, 3 do
-    local tile = row + x
-    if tile >= 0 and tile < K.MAP_TILES and wallAt(tile, owner) and F.playable(G.siegeMap, x, y) ~= 0 then
-      area.walls[#area.walls + 1] = { tile = tile, x = x, y = y, owner = owner }
-    end
-  end
-  area.y = y + 1
-  return (area.maxX - area.minX) // 3 + 1
-end
-
-local function siegeWalls(owner)
-  local area = wallArea(owner)
-  if not area then return {} end
-  while area.y <= area.maxY do wallRow(area) end
-  return area.walls
-end
-
--- Works up to budget building slots and wall tiles into census c; true once it is complete.
--- The walls are those of the lords whose buckets the census in use was asked for.
-local function buildCensus(c, budget)
-  while budget > 0 and c.next < K.MAX_BUILDINGS do
-    local id = c.next
-    local b = building(id)
-    local p = rd16(b + B.OWNER)
-    if c[p] and siegeBuilding(b, p) then
-      local half = rd32(b + B.SIZE) // 2
-      local kind = rd16(b + B.TYPE)
-      local list = c[p][(K.WALL_BUILDINGS[kind] or K.SIEGE_GATE[kind]) and 1 or 3]
-      list[#list + 1] = { id = id, uid = rd32(b + B.UID), owner = p,
-        x = rd16(b + B.X) + half, y = rd16(b + B.Y) + half }
-    end
-    c.next = id + 1
-    budget = budget - 1
-  end
-  if c.next < K.MAX_BUILDINGS then return false end
-  if not c.areas then
-    c.areas, c.area = {}, 1
-    for p = 1, 8 do
-      if siegeCache[p] and siegeCache[p].buckets then
-        local area = wallArea(p)
-        c[p].walls = area and area.walls or {}
-        c.areas[#c.areas + 1] = area
-      end
-    end
-  end
-  while c.areas[c.area] do
-    local area = c.areas[c.area]
-    if area.y > area.maxY then
-      c.area = c.area + 1
-    elseif budget <= 0 then
-      return false
-    else
-      budget = budget - wallRow(area)
-    end
-  end
-  return true
-end
-
-local function newCensus(now)
-  local c = { tick = now, stepTick = now - 1, shortlists = {}, census = {}, next = 1 }
-  for p = 1, 8 do c[p] = { {}, {}, {} } end
-  return c
-end
-
--- Once the census in use is SIEGE_REFRESH ticks old, the next one is put together a slice a
--- tick while it stays in use. With no census to use, or the tick counter gone back, the next
--- one is built whole at once.
+-- F.siegeCensus lists the ids that pass siegeBuilding for their own owner, in id order.
 local function refreshSiegeTargets()
   local now = G.ticks and rd32(G.ticks) or 0
   local thenTick = siegeCache.tick
-  if thenTick and now - thenTick >= 0 and now - thenTick < K.SIEGE_REFRESH then return end
-  local c, budget
-  if not thenTick or now - thenTick < 0 then
-    c, budget = newCensus(now), math.huge
-  else
-    c = siegeNext or newCensus(now)
-    budget = K.SIEGE_CENSUS_STEP * math.max(0, math.min(now - c.stepTick, K.SIEGE_CENSUS_CATCHUP))
-  end
-  siegeNext = c
-  if budget == 0 then return end
-  c.stepTick = now
-  if not buildCensus(c, budget) then return end
-  siegeNext = nil
-  c.tick = now
-  siegeCache = c
-  if G.siegeHolds then
-    core.setMemory(G.siegeHolds, 0, G.siegeHoldBytes)
-    wr32(G.censusDue, now + K.SIEGE_REFRESH)
+  if not thenTick or now - thenTick < 0 or now - thenTick >= K.SIEGE_REFRESH then
+    siegeCache = { tick = now, shortlists = {}, census = {} }
+    for p = 1, 8 do siegeCache[p] = { {}, {}, {} } end
+    for index = 0, F.siegeCensus() - 1 do
+      local id = rd32(G.censusIds + index * 4)
+      local b = building(id)
+      local p = rd16(b + B.OWNER)
+      local half = rd32(b + B.SIZE) // 2
+      local kind = rd16(b + B.TYPE)
+      local list = siegeCache[p][(K.WALL_BUILDINGS[kind] or K.SIEGE_GATE[kind]) and 1 or 3]
+      list[#list + 1] = { id = id, uid = rd32(b + B.UID), owner = p,
+        x = rd16(b + B.X) + half, y = rd16(b + B.Y) + half }
+    end
+    if G.siegeHolds then
+      core.setMemory(G.siegeHolds, 0, G.siegeHoldBytes)
+      wr32(G.censusDue, now + K.SIEGE_REFRESH)
+    end
   end
 end
 
@@ -873,11 +788,28 @@ local function siegeTargets(owner)
   return siegeCache[owner]
 end
 
+-- F.siegeWalls lists {tile, x, y} of the lord's wall tiles round his camp, every third
+-- column, that pass wallAt and the playable test, row by row.
+local function siegeWalls(owner)
+  local walls = {}
+  if F.playable and aliveLord(owner) then
+    local cx, cy = rd32(player(owner) + P.CAMP), rd32(player(owner) + P.CAMP + 4)
+    local radius = K.SIEGE_WALL_RADIUS
+    local count = F.siegeWalls(owner, math.max(0, cx - radius), math.min(K.MAP_SIZE - 1, cx + radius),
+      math.max(0, cy - radius), math.min(K.MAP_SIZE - 1, cy + radius), cy)
+    for index = 0, count - 1 do
+      local at = G.wallHits + index * 12
+      walls[#walls + 1] = { tile = rd32(at), x = rd32(at + 4), y = rd32(at + 8), owner = owner }
+    end
+  end
+  return walls
+end
+
 local function siegeBuckets(owner)
   local targets = siegeTargets(owner)
   if targets.buckets then return targets.buckets end
   local buckets = {}
-  for priority, list in ipairs({ targets[1], targets.walls or siegeWalls(owner), targets[3] }) do
+  for priority, list in ipairs({ targets[1], siegeWalls(owner), targets[3] }) do
     for _, target in ipairs(list) do
       local cell = (target.y // K.SIEGE_BUCKET) * K.MAP_SIZE + target.x // K.SIEGE_BUCKET
       local bucket = buckets[cell]
@@ -1753,7 +1685,6 @@ local function wipe()
   core.setMemory(G.slots, 0, K.MAX_BUILDINGS * K.MAX_GUARDS * 8)
   core.setMemory(G.jobs, 0, K.MAX_TRIBES)
   siegeCache = {}
-  siegeNext = nil
   siegeRetries = {}
   if G.siegeHolds then
     core.setMemory(G.siegeHolds, 0, G.siegeHoldBytes)
@@ -2170,6 +2101,12 @@ local function resolveDamageable()
   same(readOperand(at, { 0, { 0x0F, 0xB7, 0x8E } }, "the damaged building's type"),
     G.buildings + B.TYPE, "the building array")
   G.damageable = readOperand(at, { 16, { 0x83, 0x3C, 0x95 } }, "the damageable building kinds")
+  G.censusIds = core.allocate(K.MAX_BUILDINGS * 4, true)
+  F.siegeCensus = core.exposeCode(assemble(templates.siegeCensus, {
+    BUILDING_ONE = G.buildings + B.STRIDE, B_STRIDE = B.STRIDE, MAX_BUILDINGS = K.MAX_BUILDINGS,
+    B_STATE = B.STATE, B_OWNER = B.OWNER, B_HEALTH = B.HEALTH, B_TYPE = B.TYPE,
+    OUTPOST_ARAB = K.OUTPOST_ARAB, DAMAGEABLE = G.damageable, IDS = G.censusIds,
+  }), 0, 0)
 end
 
 local function resolveWallShooting()
@@ -2177,7 +2114,14 @@ local function resolveWallShooting()
   if not found then error("siege attack at wall not found") end
   same(readOperand(at, { 35, { 0x8B, 0x1C, 0x95 } }, "the wall target's map rows"), G.rows, "the map rows")
   G.siegeMap = readOperand(at, { 46, { 0xB9 } }, "the shooting map")
-  F.playable = core.exposeCode(readCallTarget(at, 51, "wall target's playable tile test"), 3, 1)
+  local playable = readCallTarget(at, 51, "wall target's playable tile test")
+  local side = 2 * K.SIEGE_WALL_RADIUS + 1
+  G.wallHits = core.allocate(side * (side // 3 + 1) * 12, true)
+  F.siegeWalls = core.exposeCode(assemble(templates.siegeWalls, {
+    ROWS = G.rows, MAP_TILES = K.MAP_TILES, TILE_FLAGS = G.tileFlags, WALL_FLAG = K.WALL_FLAG,
+    WALL_OWNER = G.wallOwner, SIEGE_MAP = G.siegeMap, PLAYABLE = playable, HITS = G.wallHits,
+  }), 6, 0)
+  F.playable = core.exposeCode(playable, 3, 1)
   if O.jobs then
     G.height = readOperand(at, { 0x84, { 0x0F, 0xB6, 0x83 } }, "the height layer")
     same(G.height, G.tileFlags + (0x29FA30 - 0x165160), "the height layer")

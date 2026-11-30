@@ -658,6 +658,121 @@ movsx eax,word [eax+U_TYPE]
 jmp dword [ORIGINAL_UPDATES+eax*4]
 ]]
 
+-- siegeCensus(), cdecl: writes to IDS, in id order, every building whose owner is a player
+-- (1-8), whose state is neither 0 nor 3, whose health is above 0 and whose kind (1 to
+-- OUTPOST_ARAB) is damageable; returns how many.
+templates.siegeCensus = [[
+push ebx
+push esi
+push edi
+xor edi,edi
+mov esi,1
+mov ebx,BUILDING_ONE
+c_loop:
+cmp esi,MAX_BUILDINGS
+jge c_done
+movsx eax,word [ebx+B_STATE]
+test eax,eax
+je c_next
+cmp eax,3
+je c_next
+movsx eax,word [ebx+B_OWNER]
+dec eax
+cmp eax,7
+ja c_next
+movsx eax,word [ebx+B_HEALTH]
+test eax,eax
+jle c_next
+movsx eax,word [ebx+B_TYPE]
+test eax,eax
+jle c_next
+cmp eax,OUTPOST_ARAB
+jg c_next
+cmp dword [DAMAGEABLE+eax*4],0
+je c_next
+mov [IDS+edi*4],esi
+inc edi
+c_next:
+inc esi
+add ebx,B_STRIDE
+jmp c_loop
+c_done:
+mov eax,edi
+pop edi
+pop esi
+pop ebx
+ret
+]]
+
+-- siegeWalls(owner, minX, maxX, fromY, toY, campY), cdecl: for each row fromY..toY, the tiles
+-- x = minX + (y - campY) mod 3 .. maxX in steps of 3 that are on the map, carry the wall flag,
+-- belong to owner and pass the game's playable test go to HITS as {tile, x, y}; returns how many.
+templates.siegeWalls = [[
+push ebp
+mov ebp,esp
+push ebx
+push esi
+push edi
+push 0
+push dword [ebp+20]
+w_row:
+mov eax,[ebp-20]
+cmp eax,[ebp+24]
+jg w_done
+imul ebx,eax,12
+mov ebx,[ROWS+ebx]
+sub eax,[ebp+28]
+cdq
+mov ecx,3
+idiv ecx
+test edx,edx
+jge w_column
+add edx,3
+w_column:
+mov esi,[ebp+12]
+add esi,edx
+w_tile:
+cmp esi,[ebp+16]
+jg w_next_row
+lea edi,[ebx+esi]
+cmp edi,MAP_TILES
+jae w_next_tile
+test dword [TILE_FLAGS+edi*4],WALL_FLAG
+jz w_next_tile
+movzx eax,byte [WALL_OWNER+edi]
+and eax,7
+inc eax
+cmp eax,[ebp+8]
+jne w_next_tile
+push dword [ebp-20]
+push esi
+mov ecx,SIEGE_MAP
+call PLAYABLE
+test eax,eax
+jz w_next_tile
+mov eax,[ebp-16]
+lea eax,[eax+eax*2]
+mov [HITS+eax*4],edi
+mov [HITS+eax*4+4],esi
+mov ecx,[ebp-20]
+mov [HITS+eax*4+8],ecx
+inc dword [ebp-16]
+w_next_tile:
+add esi,3
+jmp w_tile
+w_next_row:
+inc dword [ebp-20]
+jmp w_row
+w_done:
+mov eax,[ebp-16]
+add esp,8
+pop edi
+pop esi
+pop ebx
+pop ebp
+ret
+]]
+
 -- UpdateOutpostBuilding's idle branch: replace the wait in ecx after the first launch.
 templates.intervalWait = [[
 cmp word [eax+B_WAVES],0
