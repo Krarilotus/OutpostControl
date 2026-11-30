@@ -2,7 +2,7 @@ name: outpost-control
 display-name: Outpost Control
 type: module
 version: 1.0.23
-author: Monsterfish
+author: Monsterfish & Krarilotus
 dependencies:
   map-extensions: ^1.0.0
   textResourceModifier: ^0.3.0
