@@ -18,6 +18,9 @@ config-sparse:
           exact:
             contents:
               suggested-value: true
+          interval:
+            contents:
+              suggested-value: true
         growth:
           enabled:
             contents:
@@ -26,6 +29,9 @@ config-sparse:
           enabled:
             contents:
               suggested-value: true
+          variation:
+            contents:
+              suggested-value: 20
         siege:
           enabled:
             contents:
